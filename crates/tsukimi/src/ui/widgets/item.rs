@@ -525,6 +525,11 @@ impl ItemPage {
             match event {
                 CacheEvent::Data { data, .. } => {
                     let items = data.items;
+                    let default_first_episode = self
+                        .current_item()
+                        .is_none()
+                        .then(|| items.first().cloned())
+                        .flatten();
                     let start_idx = if let Some(current_item) = current_item.as_ref()
                         && self.current_season() == current_item.season_id()
                     {
@@ -563,6 +568,10 @@ impl ItemPage {
                             }
                         ),
                     );
+                    if let Some(ep) = default_first_episode {
+                        let ep_item = TuItem::from_simple(ep);
+                        self.set_intro::<false>(&ep_item).await;
+                    }
                 }
                 CacheEvent::Error(e) => {
                     self.toast(e.to_user_facing());
