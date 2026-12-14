@@ -11,8 +11,6 @@ jobs:
         include:
           - platform: amd64
             os: ubuntu-26.04
-          - platform: arm64
-            os: ubuntu-26.04-arm
 
     runs-on: ${{ matrix.os }}
 
