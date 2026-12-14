@@ -797,19 +797,19 @@ impl MPVPage {
                                 .get(selected_info.video_index as usize)
                         })
                 } else {
-                        let video_version_list: Vec<_> = playback_info
-                            .media_sources
-                            .iter()
-                            .map(|media_source| media_source.name.to_owned())
-                            .collect();
+                    let video_version_list: Vec<_> = playback_info
+                        .media_sources
+                        .iter()
+                        .map(|media_source| media_source.name.to_owned())
+                        .collect();
 
-                        if let Some(matcher) = imp.video_version_matcher.borrow().as_ref() {
-                            make_video_version_choice_from_matcher(video_version_list, matcher)
-                                .and_then(|index| playback_info.media_sources.get(index))
-                        } else {
-                            playback_info.media_sources.first()
-                        }
-                    };
+                    if let Some(matcher) = imp.video_version_matcher.borrow().as_ref() {
+                        make_video_version_choice_from_matcher(video_version_list, matcher)
+                            .and_then(|index| playback_info.media_sources.get(index))
+                    } else {
+                        playback_info.media_sources.first()
+                    }
+                };
 
                 let Some(media_source) = media_source else {
                     obj.fail_playback(gettext("No media source found"));
