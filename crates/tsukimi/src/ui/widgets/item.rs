@@ -778,7 +778,7 @@ impl ItemPage {
         ));
 
         let mut objects = Vec::new();
-        for media in &playbackinfo.media_sources {
+        for (idx, media) in playbackinfo.media_sources.iter().enumerate() {
             let line2 = media
                 .bit_rate
                 .map(|bit_rate| format!("{:.2} Kbps", bit_rate as f64 / 1_000.0))
@@ -787,6 +787,7 @@ impl ItemPage {
                 .line1(Some(media.name.to_owned()))
                 .line2(Some(line2))
                 .id(Some(media.id.to_owned()))
+                .index(Some(idx as i64))
                 .build()
             else {
                 continue;
@@ -878,6 +879,12 @@ impl ItemPage {
                         .iter()
                         .map(|season| season.name.as_str())
                         .collect::<Vec<_>>();
+                    let target_pos = season_list
+                        .iter()
+                        .position(|s| s.index_number == Some(1))
+                        .unwrap_or(0) as u32
+                        + 1;
+                    let has_seasons = !names.is_empty();
                     season_list_store.splice(
                         1,
                         season_list_store.n_items().saturating_sub(1),
@@ -885,7 +892,11 @@ impl ItemPage {
                     );
                     imp.seasonshortu.set_items(season_list.to_owned());
                     imp.season_list_vec.replace(season_list);
-                    self.on_season_selected(None, imp.seasonlist.get()).await;
+                    if has_seasons && imp.seasonlist.selected() == 0 {
+                        imp.seasonlist.set_selected(target_pos);
+                    } else {
+                        self.on_season_selected(None, imp.seasonlist.get()).await;
+                    }
                 }
                 CacheEvent::Error(e) => {
                     self.toast(e.to_user_facing());

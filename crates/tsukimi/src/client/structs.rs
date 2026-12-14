@@ -377,7 +377,7 @@ pub struct SimpleListItem {
     pub taglines: Option<Vec<String>>,
     #[serde(rename = "DateCreated")]
     pub date_created: Option<DateTime<Utc>>,
-    #[serde(rename = "Type")]
+    #[serde(rename = "Type", default)]
     pub item_type: String,
     #[serde(rename = "ExternalUrls")]
     pub external_urls: Option<Vec<Urls>>,

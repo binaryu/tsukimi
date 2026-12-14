@@ -786,10 +786,17 @@ impl MPVPage {
                     }
                 };
 
-                let media_source =
-                    if let Some(video_stream_index) = selected.as_ref().map(|s| s.video_index) {
-                        playback_info.media_sources.get(video_stream_index as usize)
-                    } else {
+                let media_source = if let Some(selected_info) = selected.as_ref() {
+                    playback_info
+                        .media_sources
+                        .iter()
+                        .find(|source| source.id == selected_info.media_source_id)
+                        .or_else(|| {
+                            playback_info
+                                .media_sources
+                                .get(selected_info.video_index as usize)
+                        })
+                } else {
                         let video_version_list: Vec<_> = playback_info
                             .media_sources
                             .iter()
