@@ -56,7 +56,3 @@ path = "example/player.rs"
 [[example]]
 name = "mpv"
 path = "example/mpv.rs"
-
-[[example]]
-name = "danmakw"
-path = "example/danmakw.rs"
