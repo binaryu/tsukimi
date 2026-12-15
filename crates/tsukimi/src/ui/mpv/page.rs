@@ -216,6 +216,10 @@ mod imp {
         pub seeking: Cell<bool>,
         pub(super) danmaku_sync: DanmakuSync,
         pub last_playback_position: Cell<f64>,
+        pub duration_secs: Cell<f64>,
+        pub eof_retry_count: Cell<u8>,
+        pub last_eof_retry_pos: Cell<f64>,
+        pub eof_retrying: Cell<bool>,
         pub x: Cell<f64>,
         pub y: Cell<f64>,
         pub last_motion_time: Cell<i64>,
@@ -672,6 +676,7 @@ impl MPVPage {
     fn mark_stream_failed(&self) {
         let imp = self.imp();
         imp.file_loaded.set(false);
+        imp.eof_retrying.set(false);
         imp.media_source_fallback.take();
         imp.danmaku_sync.reset();
         imp.danmakw.stop_rendering();
@@ -693,6 +698,10 @@ impl MPVPage {
         let imp = self.imp();
         imp.video.player().push_an_empty_texture();
         imp.file_loaded.set(false);
+        imp.duration_secs.set(0.0);
+        imp.eof_retry_count.set(0);
+        imp.last_eof_retry_pos.set(0.0);
+        imp.eof_retrying.set(false);
         imp.media_source_fallback.take();
         imp.danmaku_sync.reset();
         imp.danmakw.stop_rendering();
@@ -1252,6 +1261,7 @@ impl MPVPage {
 
     fn update_duration(&self, value: f64) {
         let imp = self.imp();
+        imp.duration_secs.set(value);
         let duration = format_duration(value as i64);
         let width_chars = duration.chars().count() as i32;
         imp.video_scale.set_range(0.0, value);
@@ -1348,6 +1358,7 @@ impl MPVPage {
     fn on_file_loaded(&self) {
         let imp = self.imp();
         imp.file_loaded.set(true);
+        imp.eof_retrying.set(false);
         imp.media_source_fallback.take();
 
         if imp.danmaku_popover_content.enabled() && self.has_danmaku() {
@@ -1401,15 +1412,126 @@ impl MPVPage {
             #[weak(rename_to = obj)]
             self,
             async move {
-                if value == 0 {
-                    match SETTINGS.mpv_action_after_video_end() {
-                        0 => obj.on_next_video().await,
-                        2 => obj.on_stop_clicked(),
-                        _ => {}
+                if value != 0 {
+                    return;
+                }
+                let imp = obj.imp();
+                if imp.eof_retrying.get() {
+                    return;
+                }
+
+                let position = imp.last_playback_position.get();
+                let duration = {
+                    let observed = imp.duration_secs.get();
+                    if observed > 0.0 {
+                        observed
+                    } else {
+                        imp.back
+                            .borrow()
+                            .as_ref()
+                            .map(|back| back.tick as f64 / 10_000_000.0)
+                            .unwrap_or(0.0)
                     }
+                };
+
+                if is_premature_eof(imp.file_loaded.get(), position, duration) {
+                    if (position - imp.last_eof_retry_pos.get()).abs() >= 60.0 {
+                        imp.eof_retry_count.set(0);
+                    }
+                    let retries = imp.eof_retry_count.get();
+                    if retries < MAX_PREMATURE_EOF_RETRIES {
+                        imp.eof_retry_count.set(retries + 1);
+                        imp.last_eof_retry_pos.set(position);
+                        imp.eof_retrying.set(true);
+                        tracing::warn!(
+                            position,
+                            duration,
+                            retry = retries + 1,
+                            "Premature EOF detected; refreshing PlaybackInfo and resuming"
+                        );
+                        obj.toast(gettext("Stream interrupted; reconnecting..."));
+                        obj.recover_premature_eof(position).await;
+                    } else {
+                        tracing::warn!(
+                            position,
+                            duration,
+                            "Premature EOF retries exhausted; skipping auto-next"
+                        );
+                        obj.toast(gettext(
+                            "Stream interrupted; automatic next episode skipped.",
+                        ));
+                    }
+                    return;
+                }
+
+                match SETTINGS.mpv_action_after_video_end() {
+                    0 => obj.on_next_video().await,
+                    2 => obj.on_stop_clicked(),
+                    _ => {}
                 }
             }
         ));
+    }
+
+    async fn recover_premature_eof(&self, resume_pos: f64) {
+        let Some(back) = self.imp().back.borrow().as_ref().cloned() else {
+            self.imp().eof_retrying.set(false);
+            return;
+        };
+        let item_id = back.id;
+        let requested_item_id = item_id.to_owned();
+        let media_source_id = back.mediasourceid;
+        let requested_media_source_id = media_source_id.to_owned();
+        let playback_info = spawn_tokio(async move {
+            JELLYFIN_CLIENT
+                .get_playbackinfo(&item_id, None, Some(media_source_id), true)
+                .await
+        })
+        .await;
+        if self
+            .current_video()
+            .as_ref()
+            .is_none_or(|item| item.id() != requested_item_id)
+        {
+            self.imp().eof_retrying.set(false);
+            return;
+        }
+        let playback_info = match playback_info {
+            Ok(playback_info) => playback_info,
+            Err(error) => {
+                tracing::warn!(%error, "Premature EOF PlaybackInfo refresh failed");
+                self.imp().eof_retrying.set(false);
+                self.toast(error.to_user_facing());
+                return;
+            }
+        };
+        let Some(media_source) = playback_info
+            .media_sources
+            .iter()
+            .find(|source| source.id == requested_media_source_id)
+            .or_else(|| playback_info.media_sources.first())
+        else {
+            self.imp().eof_retrying.set(false);
+            self.toast(gettext("No media source found"));
+            return;
+        };
+        let Some((primary_url, fallback)) = media_source_url(
+            media_source,
+            &requested_item_id,
+            playback_info.play_session_id.as_deref(),
+        ) else {
+            self.imp().eof_retrying.set(false);
+            self.toast(gettext("No media source found"));
+            return;
+        };
+        if let Some(back) = self.imp().back.borrow_mut().as_mut() {
+            back.playsessionid = playback_info.play_session_id;
+            back.mediasourceid = media_source.id.to_owned();
+            back.livestreamid = media_source.live_stream_id.to_owned();
+        }
+        self.imp().file_loaded.set(false);
+        self.imp().media_source_fallback.replace(fallback);
+        self.imp().video.play(&primary_url, resume_pos);
     }
 
     fn on_error(&self, value: &str) {
@@ -1671,6 +1793,10 @@ impl MPVPage {
     #[template_callback]
     pub fn on_stop_clicked(&self) {
         self.imp().file_loaded.set(false);
+        self.imp().duration_secs.set(0.0);
+        self.imp().eof_retry_count.set(0);
+        self.imp().last_eof_retry_pos.set(0.0);
+        self.imp().eof_retrying.set(false);
         self.imp().media_source_fallback.take();
         self.imp().danmakw.set_visible(false);
         self.remove_timeout();
@@ -2031,4 +2157,36 @@ fn media_stream_by_index(source: &MediaSource, index: i64) -> Option<&MediaStrea
                 .ok()
                 .and_then(|index| source.media_streams.get(index))
         })
+}
+
+const MAX_PREMATURE_EOF_RETRIES: u8 = 2;
+const PREMATURE_EOF_MIN_DURATION_SECS: f64 = 60.0;
+const PREMATURE_EOF_END_MARGIN_SECS: f64 = 15.0;
+
+fn is_premature_eof(file_loaded: bool, position: f64, duration: f64) -> bool {
+    file_loaded
+        && duration > PREMATURE_EOF_MIN_DURATION_SECS
+        && position > 0.0
+        && (duration - position) > PREMATURE_EOF_END_MARGIN_SECS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_premature_eof;
+
+    #[test]
+    fn detects_mid_episode_disconnect_as_premature_eof() {
+        assert!(is_premature_eof(true, 1480.0, 2800.0));
+        assert!(is_premature_eof(true, 2784.0, 2800.0));
+    }
+
+    #[test]
+    fn allows_normal_end_or_unloaded_stream_to_finish() {
+        assert!(!is_premature_eof(true, 2785.0, 2800.0));
+        assert!(!is_premature_eof(true, 2800.0, 2800.0));
+        assert!(!is_premature_eof(false, 1480.0, 2800.0));
+        assert!(!is_premature_eof(true, 0.0, 2800.0));
+        assert!(!is_premature_eof(true, 10.0, 45.0));
+        assert!(!is_premature_eof(true, 10.0, 0.0));
+    }
 }
