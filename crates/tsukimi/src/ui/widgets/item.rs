@@ -176,6 +176,8 @@ pub(crate) mod imp {
         #[template_child]
         pub namedropdown: TemplateChild<gtk::DropDown>,
         #[template_child]
+        pub audiodropdown: TemplateChild<gtk::DropDown>,
+        #[template_child]
         pub subdropdown: TemplateChild<gtk::DropDown>,
         #[template_child]
         pub carousel: TemplateChild<ItemCarousel>,
@@ -208,6 +210,7 @@ pub(crate) mod imp {
         pub selected: RefCell<Option<String>>,
 
         pub videoselection: gtk::SingleSelection,
+        pub audioselection: gtk::SingleSelection,
         pub subselection: gtk::SingleSelection,
 
         #[template_child]
@@ -272,9 +275,12 @@ pub(crate) mod imp {
                 .set_carousel(Some(&self.carousel.imp().carousel));
 
             let namedropdown = self.namedropdown.get();
+            let audiodropdown = self.audiodropdown.get();
             let subdropdown = self.subdropdown.get();
             namedropdown.set_factory(Some(&factory::<true>()));
             namedropdown.set_list_factory(Some(&factory::<false>()));
+            audiodropdown.set_factory(Some(&factory::<true>()));
+            audiodropdown.set_list_factory(Some(&factory::<false>()));
             subdropdown.set_factory(Some(&factory::<true>()));
             subdropdown.set_list_factory(Some(&factory::<false>()));
 
@@ -719,6 +725,7 @@ impl ItemPage {
     pub fn set_dropdown(&self, playbackinfo: &Media) {
         let imp = self.imp();
         let namedropdown = imp.namedropdown.get();
+        let audiodropdown = imp.audiodropdown.get();
         let subdropdown = imp.subdropdown.get();
 
         let matcher = imp.video_version_matcher.borrow().to_owned();
@@ -726,10 +733,14 @@ impl ItemPage {
         let vstore = gtk::gio::ListStore::new::<glib::BoxedAnyObject>();
         imp.videoselection.set_model(Some(&vstore));
 
+        let astore = gtk::gio::ListStore::new::<glib::BoxedAnyObject>();
+        imp.audioselection.set_model(Some(&astore));
+
         let sstore = gtk::gio::ListStore::new::<glib::BoxedAnyObject>();
         imp.subselection.set_model(Some(&sstore));
 
         namedropdown.set_model(Some(&imp.videoselection));
+        audiodropdown.set_model(Some(&imp.audioselection));
         subdropdown.set_model(Some(&imp.subselection));
 
         let media_sources = playbackinfo.media_sources.to_owned();
@@ -751,12 +762,38 @@ impl ItemPage {
                 let selected = &dl.id;
 
                 let mut objects = Vec::new();
+                let mut audio_objects = Vec::new();
                 let mut subtitle_choice = None;
                 for media in &media_sources {
                     if selected.as_deref().is_some_and(|s| s == media.id) {
                         let mut lang_list = Vec::new();
+                        let mut audio_pos: i64 = 1;
                         for stream in &media.media_streams {
-                            if stream.stream_type == "Subtitle" {
+                            if stream.stream_type == "Audio" {
+                                let Ok(dl) = DropdownListBuilder::default()
+                                    .line1(
+                                        stream
+                                            .display_title
+                                            .to_owned()
+                                            .or_else(|| stream.title.to_owned())
+                                            .or_else(|| stream.display_language.to_owned()),
+                                    )
+                                    .line2(
+                                        stream
+                                            .language
+                                            .to_owned()
+                                            .or_else(|| stream.codec.to_owned()),
+                                    )
+                                    .index(Some(audio_pos))
+                                    .build()
+                                else {
+                                    audio_pos += 1;
+                                    continue;
+                                };
+
+                                audio_pos += 1;
+                                audio_objects.push(glib::BoxedAnyObject::new(dl));
+                            } else if stream.stream_type == "Subtitle" {
                                 let Ok(dl) = DropdownListBuilder::default()
                                     .line1(stream.display_title.to_owned())
                                     .line2(stream.title.to_owned())
@@ -776,6 +813,10 @@ impl ItemPage {
                         subtitle_choice = make_subtitle_version_choice(lang_list);
                         break;
                     }
+                }
+                astore.splice(0, astore.n_items(), &audio_objects);
+                if !audio_objects.is_empty() {
+                    audiodropdown.set_selected(0);
                 }
                 sstore.splice(0, sstore.n_items(), &objects);
                 if let Some(u) = subtitle_choice {
@@ -1312,6 +1353,7 @@ impl ItemPage {
     #[template_callback]
     async fn play_cb(&self) {
         let video_dropdown = self.imp().namedropdown.get();
+        let audio_dropdown = self.imp().audiodropdown.get();
         let sub_dropdown = self.imp().subdropdown.get();
 
         let Some(video_object) = video_dropdown
@@ -1321,6 +1363,11 @@ impl ItemPage {
             self.toast(gettext("No video source found"));
             return;
         };
+
+        let audio_index = audio_dropdown
+            .selected_item()
+            .and_downcast::<glib::BoxedAnyObject>()
+            .and_then(|obj| obj.borrow::<DropdownList>().index);
 
         let sub_dl = sub_dropdown
             .selected_item()
@@ -1339,6 +1386,7 @@ impl ItemPage {
 
         let info = SelectedVideoSubInfo {
             sub_index,
+            audio_index,
             video_index: video_dl.index.unwrap_or_default(),
             sub_lang,
             media_source_id: video_dl.id.to_owned().unwrap_or_default(),
@@ -1566,6 +1614,7 @@ pub fn dt(date: Option<chrono::DateTime<Utc>>) -> String {
 pub struct SelectedVideoSubInfo {
     pub sub_lang: String,
     pub sub_index: i64,
+    pub audio_index: Option<i64>,
     pub video_index: i64,
     pub media_source_id: String,
 }

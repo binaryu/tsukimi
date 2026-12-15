@@ -220,6 +220,7 @@ mod imp {
         pub y: Cell<f64>,
         pub last_motion_time: Cell<i64>,
         pub suburl: RefCell<Option<String>>,
+        pub pending_aid: Cell<Option<i64>>,
         pub external_subtitles: RefCell<Vec<ExternalSubtitle>>,
         pub(super) media_source_fallback: RefCell<Option<MediaSourceFallback>>,
         pub skippable_segments: RefCell<Option<Vec<MediaSegment>>>,
@@ -849,6 +850,9 @@ impl MPVPage {
                             .and_then(|(index, _)| media_stream_by_index(media_source, index))
                     };
 
+                imp.pending_aid
+                    .set(selected.as_ref().and_then(|s| s.audio_index));
+
                 if let Some(slang) = selected.map(|s| s.sub_lang) {
                     imp.video.set_slang(slang);
                 } else {
@@ -1350,6 +1354,9 @@ impl MPVPage {
             imp.danmakw.set_visible(true);
         }
 
+        if let Some(aid) = imp.pending_aid.take() {
+            imp.video.set_aid(TrackSelection::Track(aid));
+        }
         if let Some(suburl) = imp.suburl.borrow().as_ref() {
             imp.video.add_sub(suburl);
         }
